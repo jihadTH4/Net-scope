@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "NetScope",
+  "version": "0.1.0",
+  "identifier": "com.netscope.desktop",
+  "build": { "beforeDevCommand": "npm run dev", "devUrl": "http://localhost:5173", "beforeBuildCommand": "npm run build", "frontendDist": "../dist" },
+  "app": {
+    "windows": [{ "title": "NetScope", "width": 1280, "height": 820, "minWidth": 760, "minHeight": 600, "center": true, "resizable": true, "backgroundColor": "#0b1020" }],
+    "security": { "csp": "default-src 'self' asset: http://asset.localhost; img-src 'self' asset: http://asset.localhost data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost https://speed.cloudflare.com" }
+  },
+  "bundle": { "active": true, "targets": ["nsis"], "category": "Utility", "shortDescription": "Private local network monitoring", "longDescription": "Discover and inspect devices visible to Windows on your local network.", "icon": ["icons/icon.ico"], "windows": { "nsis": { "displayLanguageSelector": false, "installerIcon": "icons/icon.ico", "languages": ["English", "Arabic"], "installMode": "currentUser" } } }
+}
