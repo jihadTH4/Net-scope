@@ -114,7 +114,14 @@ impl Database {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        snapshot.devices = saved;
+        let live = std::mem::take(&mut snapshot.devices);
+        snapshot.devices = saved.into_iter().map(|mut device| {
+            if let Some(current) = live.iter().find(|d| d.ip == device.ip && d.mac == device.mac) {
+                device.hostname = current.hostname.clone();
+                if device.category.is_none() { device.category = current.category.clone(); }
+            }
+            device
+        }).collect();
         Ok(snapshot)
     }
 
