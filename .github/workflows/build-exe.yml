@@ -1,0 +1,47 @@
+name: Build NetScope EXE
+
+on:
+  push:
+    branches:
+      - codex/build-exe
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install NSIS
+        run: choco install nsis --no-progress -y
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - run: cargo check --manifest-path src-tauri/Cargo.toml
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npm run tauri build -- --bundles nsis
+      - name: Collect release artifacts
+        shell: pwsh
+        run: |
+          $target = 'src-tauri/target/release'
+          New-Item -ItemType Directory -Force -Path 'outputs' | Out-Null
+          $installer = Get-ChildItem "$target/bundle/nsis/*.exe" | Select-Object -First 1
+          if (-not $installer) { throw 'NSIS installer was not generated.' }
+          Copy-Item $installer.FullName 'outputs/NetScope-Setup-x64.exe' -Force
+          Copy-Item "$target/netscope.exe" 'outputs/NetScope-Portable.exe' -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NetScope-Windows-x64
+          path: outputs/*
