@@ -58,3 +58,5 @@ jobs:
         with:
           name: NetScope-Windows-x64
           path: outputs/*
+
+# Rebuild with device discovery and Arabic fixes
