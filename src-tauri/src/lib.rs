@@ -18,9 +18,8 @@ fn get_network_snapshot(state: State<'_, AppState>) -> Result<NetworkSnapshot, S
     let snapshot = discovery::read_local_snapshot()?;
     db.record_scan(&snapshot)
         .map_err(|error| format!("Could not save local scan: {error}"))?;
-    Ok(db
-        .attach_device_history(snapshot)
-        .map_err(|error| format!("Could not read device history: {error}"))?)
+    db.attach_device_history(snapshot)
+        .map_err(|error| format!("Could not read device history: {error}"))
 }
 
 #[tauri::command]

@@ -35,11 +35,6 @@ pub struct NetworkSnapshot {
     pub note: Option<String>,
 }
 
-#[derive(Clone, Debug)]
-pub struct PingReport {
-    pub target: String,
-}
-
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct IpConfiguration {
@@ -235,7 +230,7 @@ fn parse_ipconfig() -> Result<Option<IpConfiguration>, String> {
             .find(|line| line.to_ascii_lowercase().contains("subnet mask"))
             .and_then(|line| line.rsplit(':').next())
             .and_then(|value| value.trim().parse::<Ipv4Addr>().ok())
-            .and_then(|mask| prefix_from_mask(mask));
+            .and_then(prefix_from_mask);
         if ipv4.is_some() {
             let interface_alias = header
                 .split_once("adapter ")
