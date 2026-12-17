@@ -5,6 +5,16 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+fn hidden_command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command
+}
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +66,8 @@ struct NeighborEntry {
     interface_alias: Option<String>,
     #[serde(rename = "State")]
     state: Option<String>,
+    #[serde(rename = "Hostname")]
+    hostname: Option<String>,
 }
 
 pub fn read_local_snapshot() -> Result<NetworkSnapshot, String> {
@@ -66,7 +78,11 @@ pub fn read_local_snapshot() -> Result<NetworkSnapshot, String> {
     #[cfg(target_os = "windows")]
     {
         let config = read_ip_configuration()?;
-        let devices = read_arp_cache()?;
+        let mut devices = read_arp_cache()?;
+        let gateway = config.as_ref().and_then(|c| c.gateway.as_deref());
+        for device in &mut devices {
+            device.category = infer_category(gateway == Some(device.ip.as_str()), device.hostname.as_deref());
+        }
         let interface_name = config.as_ref().and_then(|c| c.interface_alias.clone());
         let kind = config
             .as_ref()
@@ -131,7 +147,7 @@ pub fn scan_local_network() -> Result<NetworkSnapshot, String> {
                         break;
                     };
                     let target = target.to_string();
-                    let _ = Command::new("ping.exe")
+                    let _ = hidden_command("ping.exe")
                         .args(["-n", "1", "-w", "350", target.as_str()])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
@@ -151,7 +167,7 @@ pub fn scan_local_network() -> Result<NetworkSnapshot, String> {
 #[cfg(target_os = "windows")]
 fn read_ip_configuration() -> Result<Option<IpConfiguration>, String> {
     let script = "$ErrorActionPreference='Stop'; Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -or $_.IPv4Address } | ForEach-Object { $address=$_.IPv4Address | Where-Object { $_.IPAddress -notlike '169.254*' } | Select-Object -First 1; [PSCustomObject]@{ InterfaceAlias=$_.InterfaceAlias; InterfaceDescription=$_.NetAdapter.InterfaceDescription; IPv4=$address.IPAddress; PrefixLength=$address.PrefixLength; Gateway=($_.IPv4DefaultGateway | Select-Object -First 1 -ExpandProperty NextHop) } } | ConvertTo-Json -Compress";
-    if let Ok(output) = Command::new("powershell.exe")
+    if let Ok(output) = hidden_command("powershell.exe")
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -187,7 +203,7 @@ fn read_ip_configuration() -> Result<Option<IpConfiguration>, String> {
 }
 
 fn parse_ipconfig() -> Result<Option<IpConfiguration>, String> {
-    let output = Command::new("ipconfig.exe")
+    let output = hidden_command("ipconfig.exe")
         .output()
         .map_err(|e| format!("Could not inspect Windows network interfaces: {e}"))?;
     if !output.status.success() {
@@ -283,8 +299,19 @@ fn private_subnet_targets(
 
 #[cfg(target_os = "windows")]
 fn read_arp_cache() -> Result<Vec<Device>, String> {
-    let script = "$ErrorActionPreference='Stop'; $rows=@(Get-NetNeighbor -ErrorAction Stop | Where-Object { $_.LinkLayerAddress -match '^([0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}$' } | Select-Object IPAddress,LinkLayerAddress,InterfaceAlias,State); ConvertTo-Json -InputObject $rows -Compress";
-    if let Ok(output) = Command::new("powershell.exe")
+    let script = r#"$ErrorActionPreference='Stop'
+$rows=@(Get-NetNeighbor -ErrorAction Stop | Where-Object { $_.LinkLayerAddress -match '^([0-9A-Fa-f]{2}-){5}[0-9A-Fa-f]{2}$' -and $_.IPAddress -notlike '*:*' })
+$pending=@{}
+foreach($r in $rows) { try { $pending[$r.IPAddress]=[System.Net.Dns]::GetHostEntryAsync([string]$r.IPAddress) } catch {} }
+Start-Sleep -Milliseconds 700
+$result=@(foreach($r in $rows) {
+  $name=$null
+  $task=$pending[$r.IPAddress]
+  if($task -and $task.Status -eq 'RanToCompletion') { try { $name=$task.Result.HostName } catch {} }
+  [PSCustomObject]@{IPAddress=[string]$r.IPAddress;LinkLayerAddress=[string]$r.LinkLayerAddress;InterfaceAlias=[string]$r.InterfaceAlias;State=[string]$r.State;Hostname=$name}
+})
+ConvertTo-Json -InputObject $result -Compress"#;
+    if let Ok(output) = hidden_command("powershell.exe")
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -300,21 +327,23 @@ fn read_arp_cache() -> Result<Vec<Device>, String> {
                 let devices = rows
                     .into_iter()
                     .filter_map(|row| {
-                        make_device(
+                        let mut device = make_device(
                             &row.ip_address,
                             &row.link_layer_address,
                             row.interface_alias
                                 .as_deref()
                                 .unwrap_or("Windows neighbor table"),
                             row.state.as_deref().unwrap_or("Unknown"),
-                        )
+                        )?;
+                        device.hostname = row.hostname.filter(|name| name != &row.ip_address && !name.is_empty());
+                        Some(device)
                     })
                     .collect();
                 return Ok(devices);
             }
         }
     }
-    let output = Command::new("arp.exe")
+    let output = hidden_command("arp.exe")
         .arg("-a")
         .output()
         .map_err(|e| format!("Could not read Windows neighbor cache: {e}"))?;
@@ -334,6 +363,20 @@ fn read_arp_cache() -> Result<Vec<Device>, String> {
         rows.insert((row.ip.clone(), row.mac.clone()), row);
     }
     Ok(rows.into_values().collect())
+}
+
+fn infer_category(gateway: bool, hostname: Option<&str>) -> Option<String> {
+    if gateway { return Some("router".into()); }
+    let name = hostname.unwrap_or_default().to_ascii_lowercase();
+    let rules: &[(&str, &[&str])] = &[
+        ("printer", &["printer", "hp-", "epson", "brother", "canon"]),
+        ("phone", &["iphone", "android", "pixel", "galaxy"]),
+        ("television", &["smart-tv", "smarttv", "roku", "apple-tv"]),
+        ("camera", &["camera", "ipcam"]),
+        ("computer", &["desktop", "laptop", "windows", "macbook", "imac"]),
+        ("server", &["server", "nas", "synology"]),
+    ];
+    rules.iter().find(|(_, patterns)| patterns.iter().any(|p| name.contains(p))).map(|(kind, _)| (*kind).to_string())
 }
 
 fn make_device(
@@ -377,11 +420,11 @@ pub fn ping_host(target: &str) -> Result<String, String> {
         return Err("Enter a valid DNS host name or IP address".into());
     }
     #[cfg(target_os = "windows")]
-    let output = Command::new("ping.exe")
+    let output = hidden_command("ping.exe")
         .args(["-n", "4", "-w", "1200", target])
         .output();
     #[cfg(not(target_os = "windows"))]
-    let output = Command::new("ping")
+    let output = hidden_command("ping")
         .args(["-c", "4", "-W", "2", target])
         .output();
     let output = output.map_err(|e| format!("Could not start ping: {e}"))?;
